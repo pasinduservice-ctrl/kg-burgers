@@ -183,27 +183,32 @@
             </thead>
             <tbody>
               ${rows.map(driver => {
-                const active =
-                  driver.is_active !== false &&
-                  driver.profiles?.is_active !== false;
+              const active =
+  driver.is_active !== false &&
+  driver.profiles?.is_active !== false;
 
-                return `
-                  <tr>
-                    <td>${esc(driver.profiles?.full_name || "-")}</td>
-                    <td>${esc(driver.profiles?.phone || "-")}</td>
-                    <td>${esc(driver.vehicles?.registration_no || "-")}</td>
-                    <td>${active ? "Active" : "Inactive"}</td>
-                    <td>
-                      ${active
-                        ? `<button class="deactivateDriver"
-                             data-id="${esc(driver.id)}"
-                             data-name="${esc(driver.profiles?.full_name || "")}">
-                             Deactivate
-                           </button>`
-                        : "Removed"}
-                    </td>
-                  </tr>
-                `;
+return `
+  <tr>
+    <td>${esc(driver.profiles?.full_name || "-")}</td>
+    <td>${esc(driver.profiles?.phone || "-")}</td>
+    <td>${esc(driver.vehicles?.registration_no || "-")}</td>
+    <td>${active ? "Active" : "Inactive"}</td>
+    <td>
+      ${active
+        ? `<button class="deactivateDriver"
+             data-id="${esc(driver.id)}"
+             data-name="${esc(driver.profiles?.full_name || "")}">
+             Deactivate
+           </button>`
+        : `<button class="activateDriver"
+             data-id="${esc(driver.id)}"
+             data-profile-id="${esc(driver.profile_id)}">
+             Activate
+           </button>`
+      }
+    </td>
+  </tr>
+`;
               }).join("")}
             </tbody>
           </table>
@@ -273,24 +278,74 @@
     };
   }
 
+ 
   // -----------------------------
-  // DEACTIVATE DRIVER
+  // ACTIVATE / DEACTIVATE DRIVER
   // -----------------------------
 
   if ($("driversList")) {
     $("driversList").addEventListener("click", async event => {
-      const button = event.target.closest(".deactivateDriver");
-      if (!button) return;
 
+      const activateButton = event.target.closest(".activateDriver");
+      const deactivateButton = event.target.closest(".deactivateDriver");
+
+      if (!activateButton && !deactivateButton) return;
+
+      const button = activateButton || deactivateButton;
       const driverId = button.dataset.id;
-      const driverName = button.dataset.name || "මෙම Driver";
-
-      if (!confirm(`${driverName} Deactivate කරන්නද?`)) return;
 
       button.disabled = true;
 
       try {
-        // Find the driver's profile ID
+        // ACTIVATE DRIVER
+        if (activateButton) {
+          const profileId = activateButton.dataset.profileId;
+
+          if (!confirm("මෙම Driver නැවත Active කරන්නද?")) {
+            button.disabled = false;
+            return;
+          }
+
+          // Activate profile
+          const { error: profileError } = await sb
+            .from("profiles")
+            .update({ is_active: true })
+            .eq("id", profileId);
+
+          if (profileError) throw profileError;
+
+          // Activate driver
+          const { error: driverError } = await sb
+            .from("drivers")
+            .update({
+              is_active: true,
+              archived_at: null
+            })
+            .eq("id", driverId);
+
+          if (driverError) {
+            // Restore inactive profile if driver update fails
+            await sb
+              .from("profiles")
+              .update({ is_active: false })
+              .eq("id", profileId);
+
+            throw driverError;
+          }
+
+          alert("Driver නැවත Active කරන ලදී!");
+          await refresh();
+          return;
+        }
+
+        // DEACTIVATE DRIVER
+        const driverName = button.dataset.name || "මෙම Driver";
+
+        if (!confirm(`${driverName} Deactivate කරන්නද?`)) {
+          button.disabled = false;
+          return;
+        }
+
         const { data: driver, error: findError } = await sb
           .from("drivers")
           .select("id,profile_id")
@@ -299,7 +354,6 @@
 
         if (findError) throw findError;
 
-        // Deactivate driver record
         const { error: driverError } = await sb
           .from("drivers")
           .update({
@@ -310,7 +364,6 @@
 
         if (driverError) throw driverError;
 
-        // Deactivate the linked profile too
         const { error: profileError } = await sb
           .from("profiles")
           .update({ is_active: false })
@@ -322,7 +375,7 @@
         await refresh();
 
       } catch (error) {
-        alert("Deactivate කිරීම අසාර්ථකයි: " + error.message);
+        alert("Error: " + error.message);
         button.disabled = false;
       }
     });
