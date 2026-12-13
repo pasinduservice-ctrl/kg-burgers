@@ -1,428 +1,668 @@
-/* KG BURGERS Admin dashboard. Driver accounts are created by the protected create-driver Edge Function. */
+
 (() => {
- const cfg=window.KG_CONFIG||{};
- const sb=window.supabase.createClient(cfg.supabaseUrl||'',cfg.supabasePublishableKey||'');
- const $=id=>document.getElementById(id); let currentUser=null;
- const say=(id,message)=>{$(id).textContent=message||'';};
- function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
- async function refresh(){
-  const {data:drivers,error}=await sb.from('drivers').select('id,profile_id,vehicle_id,is_active,profiles(full_name,phone,is_active),vehicles(registration_no)').order('created_at',{ascending:false});
-  if(error){$('driversList').textContent='Could not load drivers: '+error.message;return;}
-  $('driverCount').textContent=drivers.length;
-  const activeDrivers=drivers.filter(d=>d.is_active!==false && d.profiles?.is_active!==false);
-  $('driverSelect').innerHTML='<option value="">Choose driver</option>'+activeDrivers.map(d=>`<option value="${esc(d.id)}">${esc(d.profiles?.full_name||'Driver')}</option>`).join('');
-  $('driversList').innerHTML=drivers.length?'<table><thead><tr><th>Name</th><th>Phone</th><th>Vehicle</th><th>Status</th></tr></thead><tbody>'+drivers.map(d=>`<tr><td>${esc(d.profiles?.full_name||'Driver')}</td><td>${esc(d.profiles?.phone||'')}</td><td>${esc(d.vehicles?.registration_no||'Not assigned')}</td><td>${d.is_active!==false&&d.profiles?.is_active!==false?'Active':'Inactive'}</td></tr>`).join('')+'</tbody></table>':'No drivers added yet.';
-  const {data:sessions,error:sessionError}=await sb.from('duty_sessions').select('id').eq('status','active');
-  if(sessionError){$('activeCount').textContent='—';}else{$('activeCount').textContent=(sessions||[]).length;}
-  const {data:deliveries,error:deliveryError}=await sb.from('deliveries').select('id,customer_name,customer_phone,delivery_address,status,driver_id,created_at,drivers(profiles(full_name))').order('created_at',{ascending:false}).limit(100);
-  if(deliveryError){$('deliveriesList').textContent='Could not load deliveries: '+deliveryError.message;return;}
-  $('deliveryCount').textContent=(deliveries||[]).filter(d=>!['delivered','cancelled'].includes(d.status)).length;
-  $('deliveriesList').innerHTML=deliveries?.length?'<table><thead><tr><th>Customer</th><th>Phone</th><th>Address</th><th>Driver</th><th>Status</th></tr></thead><tbody>'+deliveries.map(d=>`<tr><td>${esc(d.customer_name)}</td><td>${esc(d.customer_phone||'')}</td><td>${esc(d.delivery_address)}</td><td>${esc(d.drivers?.profiles?.full_name||'Unassigned')}</td><td>${esc(d.status)}</td></tr>`).join('')+'</tbody></table>':'No deliveries yet.';
- }
- async function showDashboard(){
-  const {data:{user},error}=await sb.auth.getUser(); if(error||!user)return;
-  currentUser=user;
-  const {data:p,error:profileError}=await sb.from('profiles').select('role,is_active').eq('id',user.id).single();
-  if(profileError||p?.role!=='admin'||!p?.is_active){await sb.auth.signOut();say('message','This account is not an active admin.');return;}
-  $('loginCard').classList.add('hidden');$('dashboard').classList.remove('hidden');await refresh();
- }
- $('loginBtn').onclick=async()=>{say('message','Signing in…');const {error}=await sb.auth.signInWithPassword({email:$('email').value.trim(),password:$('password').value});if(error){say('message',error.message);return;}await showDashboard();};
- $('logoutBtn').onclick=async()=>{await sb.auth.signOut();location.reload();};
- $('addDriverBtn').onclick=async()=>{
-  const full_name=$('driverName').value.trim(), phone=$('driverPhone').value.trim(), email=$('driverEmail').value.trim(), password=$('driverPassword').value, preferred_language=$('driverLanguage').value;
-  if(!full_name||!email||password.length<8){say('driverMessage','Enter driver name, email and a password with at least 8 characters.');return;}
-  $('addDriverBtn').disabled=true;say('driverMessage','Creating driver account…');
-  try{
-   const {data,error}=await sb.functions.invoke('create-driver',{body:{full_name,phone,email,password,preferred_language}});
-   if(error)throw error;
-   if(data?.error)throw new Error(data.error);
-   say('driverMessage','Driver account created successfully.');
-   ['driverName','driverPhone','driverEmail','driverPassword'].forEach(id=>$(id).value='');
-   await refresh();
-  }catch(e){say('driverMessage','Could not add driver: '+(e.message||String(e))+' (Check create-driver function logs if needed.)');}
-  finally{$('addDriverBtn').disabled=false;}
- };
- $('createDelivery').onclick=async()=>{
-  const payload={customer_name:$('customerName').value.trim(),customer_phone:$('customerPhone').value.trim()||null,delivery_address:$('deliveryAddress').value.trim(),driver_id:$('driverSelect').value||null,created_by:currentUser.id,assigned_at:$('driverSelect').value?new Date().toISOString():null};
-  if(!payload.customer_name||!payload.delivery_address){say('deliveryMessage','Enter customer name and delivery address.');return;}
-  const {error}=await sb.from('deliveries').insert(payload);if(error){say('deliveryMessage',error.message);return;}
-  say('deliveryMessage','Delivery created successfully.');['customerName','customerPhone','deliveryAddress'].forEach(id=>$(id).value='');await refresh();
- };
- sb.auth.getSession().then(({data})=>{if(data.session)showDashboard();});
-})();
+  const cfg = window.KG_CONFIG || {};
 
-let lastReportRows = [];
+  const sb = window.supabase.createClient(
+    cfg.supabaseUrl || "",
+    cfg.supabasePublishableKey || ""
+  );
 
-const reportDate = d => {
-  const y = d.getFullYear();
-  const m = String(d.getMonth()+1).padStart(2,'0');
-  const day = String(d.getDate()).padStart(2,'0');
-  return `${y}-${m}-${day}`;
-};
+  const $ = id => document.getElementById(id);
+  let currentUser = null;
+  let lastReportRows = [];
 
-function setReportDates() {
-  const now = new Date();
-  const period = document.getElementById('reportPeriod').value;
+  // -----------------------------
+  // COMMON FUNCTIONS
+  // -----------------------------
 
-  let start = new Date(now.getFullYear(),now.getMonth(),now.getDate());
-  let end = new Date(start);
-
-  if(period === 'weekly') {
-    const day = (start.getDay()+6)%7;
-    start.setDate(start.getDate()-day);
-    end = new Date(start);
-    end.setDate(end.getDate()+6);
+  function message(id, text, isError = false) {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = text;
+    el.style.color = isError ? "#ff7777" : "#f1c232";
   }
 
-  if(period === 'monthly') {
-    start = new Date(now.getFullYear(),now.getMonth(),1);
-    end = new Date(now.getFullYear(),now.getMonth()+1,0);
+  function esc(value) {
+    return String(value ?? "").replace(/[&<>"']/g, char => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#039;"
+    })[char]);
   }
 
-  if(period !== 'custom') {
-    document.getElementById('reportStart').value = reportDate(start);
-    document.getElementById('reportEnd').value = reportDate(end);
-  }
-}
-
-async function generateOrdersReport() {
-  const startValue = document.getElementById('reportStart').value;
-  const endValue = document.getElementById('reportEnd').value;
-
-  if(!startValue || !endValue || startValue > endValue) {
-    document.getElementById('reportMessage').textContent =
-      'Please select valid dates.';
-    return;
+  function getValue(...ids) {
+    for (const id of ids) {
+      const el = $(id);
+      if (el) return el.value.trim();
+    }
+    return "";
   }
 
-  const start = new Date(startValue+'T00:00:00');
-  const end = new Date(endValue+'T00:00:00');
-  end.setDate(end.getDate()+1);
+  function formatDate(value) {
+    if (!value) return "-";
+    return new Date(value).toLocaleString();
+  }
 
-  const btn = document.getElementById('generateReport');
-  btn.disabled = true;
+  // -----------------------------
+  // LOGIN AND ADMIN CHECK
+  // -----------------------------
 
-  try {
-    const {data,error} = await sb
-      .from('deliveries')
-      .select('id,customer_name,customer_phone,delivery_address,status,created_at,driver_id,drivers(profiles(full_name))')
-      .gte('created_at',start.toISOString())
-      .lt('created_at',end.toISOString())
-      .order('created_at',{ascending:false});
+  async function showDashboard() {
+    const { data: sessionData } = await sb.auth.getSession();
+    const session = sessionData.session;
 
-    if(error) throw error;
+    if (!session) {
+      if ($("loginCard")) $("loginCard").classList.remove("hidden");
+      if ($("dashboard")) $("dashboard").classList.add("hidden");
+      return;
+    }
 
-    lastReportRows = data || [];
+    currentUser = session.user;
 
-    const delivered = lastReportRows.filter(x=>x.status==='delivered').length;
-    const cancelled = lastReportRows.filter(x=>x.status==='cancelled').length;
-    const pending = lastReportRows.length-delivered-cancelled;
+    const { data: profile, error } = await sb
+      .from("profiles")
+      .select("role,is_active")
+      .eq("id", currentUser.id)
+      .single();
 
-    document.getElementById('reportTotal').textContent=lastReportRows.length;
-    document.getElementById('reportDelivered').textContent=delivered;
-    document.getElementById('reportPending').textContent=pending;
-    document.getElementById('reportCancelled').textContent=cancelled;
+    if (error || !profile || profile.role !== "admin" || !profile.is_active) {
+      await sb.auth.signOut();
+      message("message", "Admin account එකෙන් Login වන්න.", true);
+      return;
+    }
 
-    document.getElementById('reportRange').textContent =
-      `Report: ${startValue} to ${endValue}`;
+    if ($("loginCard")) $("loginCard").classList.add("hidden");
+    if ($("dashboard")) $("dashboard").classList.remove("hidden");
 
-    const drivers = {};
+    await refresh();
+  }
 
-    lastReportRows.forEach(order=>{
-      const name = order.drivers?.profiles?.full_name || 'Unassigned';
+  if ($("loginBtn")) {
+    $("loginBtn").onclick = async () => {
+      const email = getValue("loginEmail", "email");
+      const password = $("loginPassword")?.value || $("password")?.value || "";
 
-      if(!drivers[name]) {
-        drivers[name]={total:0,delivered:0,pending:0,cancelled:0};
+      if (!email || !password) {
+        message("message", "Email සහ Password ඇතුළත් කරන්න.", true);
+        return;
       }
 
-      drivers[name].total++;
+      message("message", "Logging in...");
 
-      if(order.status==='delivered') drivers[name].delivered++;
-      else if(order.status==='cancelled') drivers[name].cancelled++;
-      else drivers[name].pending++;
-    });
+      const { error } = await sb.auth.signInWithPassword({
+        email,
+        password
+      });
 
-    const safe = value => String(value ?? '').replace(/[&<>"']/g,c=>({
-      '&':'&amp;','<':'&lt;','>':'&gt;',
-      '"':'&quot;',"'":'&#39;'
-    }[c]));
-
-    document.getElementById('driverReport').innerHTML =
-      `<table><tr><th>Driver</th><th>Total</th><th>Delivered</th><th>Pending</th><th>Cancelled</th></tr>`+
-      Object.entries(drivers).map(([name,v])=>
-        `<tr><td>${safe(name)}</td><td>${v.total}</td><td>${v.delivered}</td><td>${v.pending}</td><td>${v.cancelled}</td></tr>`
-      ).join('')+'</table>';
-
-    document.getElementById('orderReport').innerHTML =
-      `<table><tr><th>Date</th><th>Customer</th><th>Driver</th><th>Status</th></tr>`+
-      lastReportRows.map(o=>
-        `<tr><td>${safe(new Date(o.created_at).toLocaleString())}</td><td>${safe(o.customer_name)}</td><td>${safe(o.drivers?.profiles?.full_name || 'Unassigned')}</td><td>${safe(o.status)}</td></tr>`
-      ).join('')+'</table>';
-
-    document.getElementById('reportMessage').textContent =
-      'Report generated successfully.';
-
-    document.getElementById('exportReport').disabled =
-      lastReportRows.length===0;
-
-  } catch(error) {
-    document.getElementById('reportMessage').textContent =
-      'Report Error: '+error.message;
-  } finally {
-    btn.disabled=false;
-  }
-}
-
-function exportOrdersReport() {
-  if(!lastReportRows.length) return;
-
-  const rows = [
-    ['Date','Customer','Phone','Address','Driver','Status'],
-    ...lastReportRows.map(o=>[
-      o.created_at,
-      o.customer_name,
-      o.customer_phone || '',
-      o.delivery_address,
-      o.drivers?.profiles?.full_name || 'Unassigned',
-      o.status
-    ])
-  ];
-
-  const csv = rows.map(row=>row.map(value=>
-    '"'+String(value??'').replace(/"/g,'""')+'"'
-  ).join(',')).join('\r\n');
-
-  const blob = new Blob(['\uFEFF'+csv],{type:'text/csv;charset=utf-8'});
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-
-  a.href=url;
-  a.download='KG_BURGERS_Orders_Report.csv';
-  a.click();
-
-  URL.revokeObjectURL(url);
-}
-
-document.getElementById('reportPeriod')
-  .addEventListener('change',setReportDates);
-
-document.getElementById('generateReport')
-  .addEventListener('click',generateOrdersReport);
-
-document.getElementById('exportReport')
-  .addEventListener('click',exportOrdersReport);
-
-setReportDates();
-
-
-// =====================================
-// KG BURGERS - RIDER MANAGEMENT
-// =====================================
-
-const riderMessage = document.getElementById('riderMessage');
-
-function riderText(value) {
-  return String(value ?? '').replace(/[&<>"']/g, c => ({
-    '&':'&amp;',
-    '<':'&lt;',
-    '>':'&gt;',
-    '"':'&quot;',
-    "'":'&#39;'
-  }[c]));
-}
-
-// Load vehicles into the Add Rider form
-async function loadRiderVehicles() {
-  const select = document.getElementById('riderVehicle');
-
-  const { data, error } = await sb
-    .from('vehicles')
-    .select('id,label,registration_no')
-    .eq('is_active', true)
-    .order('label');
-
-  if (error) {
-    riderMessage.textContent = 'Vehicle loading error: ' + error.message;
-    return;
-  }
-
-  select.innerHTML = '<option value="">No Vehicle Assigned</option>';
-
-  (data || []).forEach(vehicle => {
-    const option = document.createElement('option');
-    option.value = vehicle.id;
-    option.textContent =
-      `${vehicle.label} - ${vehicle.registration_no}`;
-    select.appendChild(option);
-  });
-}
-
-// Load active riders
-async function loadRiders() {
-  const list = document.getElementById('riderList');
-  list.textContent = 'Loading riders...';
-
-  const { data, error } = await sb
-    .from('drivers')
-    .select(`
-      id,
-      profile_id,
-      profiles(full_name,phone),
-      vehicles(label,registration_no)
-    `)
-    .eq('is_active', true)
-    .order('created_at', { ascending: false });
-
-  if (error) {
-    list.textContent = 'Rider loading error: ' + error.message;
-    return;
-  }
-
-  if (!data || data.length === 0) {
-    list.textContent = 'No active riders found.';
-    return;
-  }
-
-  list.innerHTML = `
-    <table>
-      <thead>
-        <tr>
-          <th>Name</th>
-          <th>Phone</th>
-          <th>Vehicle</th>
-          <th>Action</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${data.map(rider => `
-          <tr>
-            <td>${riderText(rider.profiles?.full_name)}</td>
-            <td>${riderText(rider.profiles?.phone || '-')}</td>
-            <td>${riderText(
-              rider.vehicles
-                ? rider.vehicles.label + ' - ' +
-                  rider.vehicles.registration_no
-                : 'Not assigned'
-            )}</td>
-            <td>
-              <button
-                type="button"
-                class="deactivateRiderBtn"
-                data-id="${riderText(rider.id)}">
-                Deactivate
-              </button>
-            </td>
-          </tr>
-        `).join('')}
-      </tbody>
-    </table>
-  `;
-}
-
-// Add Rider using the deployed Edge Function
-async function addRider() {
-  const name = document.getElementById('riderName').value.trim();
-  const phone = document.getElementById('riderPhone').value.trim();
-  const email = document.getElementById('riderEmail').value.trim();
-  const password = document.getElementById('riderPassword').value;
-  const vehicleId = document.getElementById('riderVehicle').value || null;
-  const language = document.getElementById('riderLanguage').value;
-
-  if (!name || !email || !password) {
-    riderMessage.textContent =
-      'Please enter rider name, email and password.';
-    return;
-  }
-
-  if (password.length < 8) {
-    riderMessage.textContent =
-      'Password must have at least 8 characters.';
-    return;
-  }
-
-  const button = document.getElementById('addRiderBtn');
-  button.disabled = true;
-  riderMessage.textContent = 'Creating rider account...';
-
-  try {
-    const { data, error } = await sb.functions.invoke(
-      'create-driver',
-      {
-        body: {
-          full_name: name,
-          phone: phone,
-          email: email,
-          password: password,
-          vehicle_id: vehicleId,
-          preferred_language: language
-        }
+      if (error) {
+        message("message", error.message, true);
+        return;
       }
+
+      await showDashboard();
+    };
+  }
+
+  if ($("logoutBtn")) {
+    $("logoutBtn").onclick = async () => {
+      await sb.auth.signOut();
+      location.reload();
+    };
+  }
+
+  // -----------------------------
+  // LOAD DASHBOARD DATA
+  // -----------------------------
+
+  async function refresh() {
+    await loadDrivers();
+    await loadDeliveries();
+  }
+
+  // -----------------------------
+  // LOAD DRIVERS
+  // -----------------------------
+
+  async function loadDrivers() {
+    const { data: drivers, error } = await sb
+      .from("drivers")
+      .select(`
+        id,
+        profile_id,
+        vehicle_id,
+        is_active,
+        created_at,
+        profiles(full_name,phone,is_active),
+        vehicles(registration_no)
+      `)
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      message("driverMessage", error.message, true);
+      if ($("driversList")) {
+        $("driversList").textContent = "Drivers load කිරීමට නොහැකි විය.";
+      }
+      return;
+    }
+
+    const rows = drivers || [];
+
+    const activeDrivers = rows.filter(driver =>
+      driver.is_active !== false &&
+      driver.profiles?.is_active !== false
     );
 
-    if (error) throw error;
-
-    if (data?.error) {
-      throw new Error(data.error);
+    // Driver dropdown for delivery creation
+    if ($("driverSelect")) {
+      $("driverSelect").innerHTML =
+        '<option value="">Select Driver</option>' +
+        activeDrivers.map(driver => `
+          <option value="${esc(driver.id)}">
+            ${esc(driver.profiles?.full_name || "Unknown Driver")}
+          </option>
+        `).join("");
     }
 
-    riderMessage.textContent = 'Rider added successfully!';
+    // Driver list with deactivate button
+    if ($("driversList")) {
+      if (!rows.length) {
+        $("driversList").innerHTML = "<p>No drivers added yet.</p>";
+      } else {
+        $("driversList").innerHTML = `
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Phone</th>
+                <th>Vehicle</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map(driver => {
+                const active =
+                  driver.is_active !== false &&
+                  driver.profiles?.is_active !== false;
 
-    document.getElementById('riderName').value = '';
-    document.getElementById('riderPhone').value = '';
-    document.getElementById('riderEmail').value = '';
-    document.getElementById('riderPassword').value = '';
-    document.getElementById('riderVehicle').value = '';
+                return `
+                  <tr>
+                    <td>${esc(driver.profiles?.full_name || "-")}</td>
+                    <td>${esc(driver.profiles?.phone || "-")}</td>
+                    <td>${esc(driver.vehicles?.registration_no || "-")}</td>
+                    <td>${active ? "Active" : "Inactive"}</td>
+                    <td>
+                      ${active
+                        ? `<button class="deactivateDriver"
+                             data-id="${esc(driver.id)}"
+                             data-name="${esc(driver.profiles?.full_name || "")}">
+                             Deactivate
+                           </button>`
+                        : "Removed"}
+                    </td>
+                  </tr>
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        `;
+      }
+    }
 
-    await loadRiders();
-
-  } catch (error) {
-    riderMessage.textContent =
-      'Add Rider Error: ' + error.message;
-  } finally {
-    button.disabled = false;
+    // Optional dashboard statistics
+    if ($("totalDrivers")) $("totalDrivers").textContent = rows.length;
+    if ($("activeDrivers")) $("activeDrivers").textContent = activeDrivers.length;
   }
-}
 
-// Deactivate Rider
-async function deactivateRider(driverId) {
-  const confirmed = confirm(
-    'Are you sure you want to deactivate this rider?'
-  );
+  // -----------------------------
+  // ADD NEW DRIVER
+  // -----------------------------
 
-  if (!confirmed) return;
+  if ($("addDriverBtn")) {
+    $("addDriverBtn").onclick = async () => {
+      const full_name = getValue("driverName");
+      const phone = getValue("driverPhone");
+      const email = getValue("driverEmail");
+      const password = $("driverPassword")?.value || "";
+      const preferred_language = getValue("driverLanguage") || "en";
 
-  riderMessage.textContent = 'Deactivating rider...';
+      if (!full_name || !phone || !email || !password) {
+        message("driverMessage", "සියලු විස්තර ඇතුළත් කරන්න.", true);
+        return;
+      }
 
-  const { error } = await sb.rpc(
-    'admin_deactivate_driver',
-    { p_driver_id: driverId }
-  );
+      if (password.length < 8) {
+        message("driverMessage", "Password එක අවම වශයෙන් අකුරු 8ක් විය යුතුයි.", true);
+        return;
+      }
 
-  if (error) {
-    riderMessage.textContent =
-      'Deactivate Error: ' + error.message;
-    return;
+      const button = $("addDriverBtn");
+      button.disabled = true;
+      message("driverMessage", "Driver account එක සාදමින්...");
+
+      try {
+        const { data, error } = await sb.functions.invoke("create-driver", {
+          body: {
+            full_name,
+            phone,
+            email,
+            password,
+            preferred_language
+          }
+        });
+
+        if (error) throw error;
+        if (data?.error) throw new Error(data.error);
+
+        message("driverMessage", "Driver account එක සාර්ථකව සාදන ලදී.");
+
+        $("driverName").value = "";
+        $("driverPhone").value = "";
+        $("driverEmail").value = "";
+        $("driverPassword").value = "";
+
+        await refresh();
+
+      } catch (error) {
+        message("driverMessage", error.message || "Driver add කිරීම අසාර්ථකයි.", true);
+      } finally {
+        button.disabled = false;
+      }
+    };
   }
 
-  riderMessage.textContent =
-    'Rider deactivated successfully.';
+  // -----------------------------
+  // DEACTIVATE DRIVER
+  // -----------------------------
 
-  await loadRiders();
-}
+  if ($("driversList")) {
+    $("driversList").addEventListener("click", async event => {
+      const button = event.target.closest(".deactivateDriver");
+      if (!button) return;
 
-// Button events
-document.getElementById('addRiderBtn')
-  .addEventListener('click', addRider);
+      const driverId = button.dataset.id;
+      const driverName = button.dataset.name || "මෙම Driver";
 
-document.getElementById('riderList')
-  .addEventListener('click', event => {
-    const button = event.target.closest('.deactivateRiderBtn');
+      if (!confirm(`${driverName} Deactivate කරන්නද?`)) return;
 
-    if (button) {
-      deactivateRider(button.dataset.id);
+      button.disabled = true;
+
+      try {
+        // Find the driver's profile ID
+        const { data: driver, error: findError } = await sb
+          .from("drivers")
+          .select("id,profile_id")
+          .eq("id", driverId)
+          .single();
+
+        if (findError) throw findError;
+
+        // Deactivate driver record
+        const { error: driverError } = await sb
+          .from("drivers")
+          .update({
+            is_active: false,
+            archived_at: new Date().toISOString()
+          })
+          .eq("id", driverId);
+
+        if (driverError) throw driverError;
+
+        // Deactivate the linked profile too
+        const { error: profileError } = await sb
+          .from("profiles")
+          .update({ is_active: false })
+          .eq("id", driver.profile_id);
+
+        if (profileError) throw profileError;
+
+        alert("Driver Deactivate කරන ලදී.");
+        await refresh();
+
+      } catch (error) {
+        alert("Deactivate කිරීම අසාර්ථකයි: " + error.message);
+        button.disabled = false;
+      }
+    });
+  }
+
+  // -----------------------------
+  // LOAD DELIVERIES
+  // -----------------------------
+
+  async function loadDeliveries() {
+    const { data: deliveries, error } = await sb
+      .from("deliveries")
+      .select(`
+        id,
+        customer_name,
+        customer_phone,
+        delivery_address,
+        status,
+        driver_id,
+        created_at,
+        drivers(profiles(full_name))
+      `)
+      .order("created_at", { ascending: false })
+      .limit(100);
+
+    if (error) {
+      if ($("deliveriesList")) {
+        $("deliveriesList").textContent = error.message;
+      }
+      return;
+    }
+
+    const rows = deliveries || [];
+
+    if ($("deliveriesList")) {
+      if (!rows.length) {
+        $("deliveriesList").innerHTML = "<p>No deliveries yet.</p>";
+      } else {
+        $("deliveriesList").innerHTML = `
+          <table>
+            <thead>
+              <tr>
+                <th>Customer</th>
+                <th>Phone</th>
+                <th>Address</th>
+                <th>Driver</th>
+                <th>Status</th>
+                <th>Date</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map(delivery => `
+                <tr>
+                  <td>${esc(delivery.customer_name)}</td>
+                  <td>${esc(delivery.customer_phone)}</td>
+                  <td>${esc(delivery.delivery_address)}</td>
+                  <td>${esc(delivery.drivers?.profiles?.full_name || "-")}</td>
+                  <td>${esc(delivery.status)}</td>
+                  <td>${esc(formatDate(delivery.created_at))}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        `;
+      }
+    }
+  }
+
+  // -----------------------------
+  // CREATE DELIVERY
+  // -----------------------------
+
+  if ($("createDelivery")) {
+    $("createDelivery").onclick = async () => {
+      const customer_name = getValue("customerName", "deliveryCustomer", "deliveryName");
+      const customer_phone = getValue("customerPhone", "deliveryPhone");
+      const delivery_address = getValue("deliveryAddress", "customerAddress");
+      const driver_id = getValue("driverSelect", "deliveryDriver");
+
+      if (!customer_name || !customer_phone || !delivery_address || !driver_id) {
+        message("deliveryMessage", "Customer විස්තර සහ Driver තෝරන්න.", true);
+        return;
+      }
+
+      const button = $("createDelivery");
+      button.disabled = true;
+      message("deliveryMessage", "Creating delivery...");
+
+      try {
+        const { error } = await sb.from("deliveries").insert({
+          customer_name,
+          customer_phone,
+          delivery_address,
+          driver_id,
+          status: "assigned",
+          created_by: currentUser.id
+        });
+
+        if (error) throw error;
+
+        message("deliveryMessage", "Delivery එක සාර්ථකව සාදන ලදී.");
+
+        ["customerName", "deliveryCustomer", "deliveryName",
+         "customerPhone", "deliveryPhone",
+         "deliveryAddress", "customerAddress"].forEach(id => {
+          if ($(id)) $(id).value = "";
+        });
+
+        if ($("driverSelect")) $("driverSelect").value = "";
+
+        await refresh();
+
+      } catch (error) {
+        message("deliveryMessage", error.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    };
+  }
+
+  // -----------------------------
+  // REPORT DATE SETTINGS
+  // -----------------------------
+
+  function dateInputValue(date) {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+  }
+
+  function setReportDates() {
+    const period = $("reportPeriod")?.value || "daily";
+    const now = new Date();
+
+    let start = new Date(now);
+    let end = new Date(now);
+
+    if (period === "weekly") {
+      const day = (now.getDay() + 6) % 7;
+      start.setDate(now.getDate() - day);
+    } else if (period === "monthly") {
+      start = new Date(now.getFullYear(), now.getMonth(), 1);
+    }
+
+    if (period !== "custom") {
+      if ($("reportStart")) $("reportStart").value = dateInputValue(start);
+      if ($("reportEnd")) $("reportEnd").value = dateInputValue(end);
+    }
+
+    if ($("reportStart")) $("reportStart").disabled = period !== "custom";
+    if ($("reportEnd")) $("reportEnd").disabled = period !== "custom";
+  }
+
+  if ($("reportPeriod")) {
+    $("reportPeriod").addEventListener("change", setReportDates);
+  }
+
+  setReportDates();
+
+  // -----------------------------
+  // GENERATE REPORT
+  // -----------------------------
+
+  async function generateReport() {
+    const startValue = $("reportStart")?.value;
+    const endValue = $("reportEnd")?.value;
+
+    if (!startValue || !endValue) {
+      message("reportMessage", "Start Date සහ End Date තෝරන්න.", true);
+      return;
+    }
+
+    if (startValue > endValue) {
+      message("reportMessage", "Start Date එක End Date එකට පෙර විය යුතුයි.", true);
+      return;
+    }
+
+    message("reportMessage", "Report එක සකස් කරමින්...");
+
+    const startDate = new Date(`${startValue}T00:00:00`);
+    const endDate = new Date(`${endValue}T00:00:00`);
+    endDate.setDate(endDate.getDate() + 1);
+
+    const { data: deliveries, error } = await sb
+      .from("deliveries")
+      .select(`
+        id,
+        customer_name,
+        customer_phone,
+        delivery_address,
+        status,
+        driver_id,
+        created_at,
+        drivers(profiles(full_name))
+      `)
+      .gte("created_at", startDate.toISOString())
+      .lt("created_at", endDate.toISOString())
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      message("reportMessage", error.message, true);
+      return;
+    }
+
+    lastReportRows = deliveries || [];
+
+    const total = lastReportRows.length;
+    const delivered = lastReportRows.filter(d => d.status === "delivered").length;
+    const cancelled = lastReportRows.filter(d => d.status === "cancelled").length;
+    const pending = total - delivered - cancelled;
+
+    if ($("reportRange")) {
+      $("reportRange").textContent = `${startValue} to ${endValue}`;
+    }
+    if ($("reportTotal")) $("reportTotal").textContent = total;
+    if ($("reportDelivered")) $("reportDelivered").textContent = delivered;
+    if ($("reportPending")) $("reportPending").textContent = pending;
+    if ($("reportCancelled")) $("reportCancelled").textContent = cancelled;
+
+    // Driver-wise report
+    const driverTotals = {};
+
+    lastReportRows.forEach(delivery => {
+      const name = delivery.drivers?.profiles?.full_name || "Unassigned";
+      driverTotals[name] = (driverTotals[name] || 0) + 1;
+    });
+
+    if ($("driverReport")) {
+      const driverRows = Object.entries(driverTotals);
+
+      $("driverReport").innerHTML = driverRows.length
+        ? `
+          <table>
+            <thead><tr><th>Driver</th><th>Total Deliveries</th></tr></thead>
+            <tbody>
+              ${driverRows.map(([name, count]) => `
+                <tr><td>${esc(name)}</td><td>${count}</td></tr>
+              `).join("")}
+            </tbody>
+          </table>
+        `
+        : "<p>No driver records for this period.</p>";
+    }
+
+    // Delivery detail report
+    if ($("orderReport")) {
+      $("orderReport").innerHTML = total
+        ? `
+          <table>
+            <thead>
+              <tr>
+                <th>Customer</th>
+                <th>Phone</th>
+                <th>Driver</th>
+                <th>Status</th>
+                <th>Date</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${lastReportRows.map(delivery => `
+                <tr>
+                  <td>${esc(delivery.customer_name)}</td>
+                  <td>${esc(delivery.customer_phone)}</td>
+                  <td>${esc(delivery.drivers?.profiles?.full_name || "Unassigned")}</td>
+                  <td>${esc(delivery.status)}</td>
+                  <td>${esc(formatDate(delivery.created_at))}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        `
+        : "<p>No deliveries found for this period.</p>";
+    }
+
+    message("reportMessage", "Report එක සාර්ථකව සකස් කළා.");
+  }
+
+  if ($("generateReport")) {
+    $("generateReport").onclick = generateReport;
+  }
+
+  // -----------------------------
+  // EXPORT REPORT AS CSV
+  // -----------------------------
+
+  if ($("exportReport")) {
+    $("exportReport").onclick = () => {
+      if (!lastReportRows.length) {
+        message("reportMessage", "Download කිරීමට Report එකක් පළමුව Generate කරන්න.", true);
+        return;
+      }
+
+      const headings = [
+        "Customer Name",
+        "Customer Phone",
+        "Delivery Address",
+        "Driver",
+        "Status",
+        "Date"
+      ];
+
+      const csvRows = lastReportRows.map(delivery => [
+        delivery.customer_name,
+        delivery.customer_phone,
+        delivery.delivery_address,
+        delivery.drivers?.profiles?.full_name || "Unassigned",
+        delivery.status,
+        formatDate(delivery.created_at)
+      ]);
+
+      const csv = [headings, ...csvRows]
+        .map(row => row.map(value =>
+          `"${String(value ?? "").replace(/"/g, '""')}"`
+        ).join(","))
+        .join("\r\n");
+
+      const blob = new Blob(["\uFEFF" + csv], {
+        type: "text/csv;charset=utf-8;"
+      });
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+
+      link.href = url;
+      link.download = `KG_BURGERS_Report_${dateInputValue(new Date())}.csv`;
+      link.click();
+
+      URL.revokeObjectURL(url);
+    };
+  }
+
+  // -----------------------------
+  // START APPLICATION
+  // -----------------------------
+
+  sb.auth.getSession().then(({ data }) => {
+    if (data.session) {
+      showDashboard();
     }
   });
 
-// Initial loading
-loadRiderVehicles();
-loadRiders();
+})();
