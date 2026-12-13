@@ -50,3 +50,379 @@
  };
  sb.auth.getSession().then(({data})=>{if(data.session)showDashboard();});
 })();
+
+let lastReportRows = [];
+
+const reportDate = d => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth()+1).padStart(2,'0');
+  const day = String(d.getDate()).padStart(2,'0');
+  return `${y}-${m}-${day}`;
+};
+
+function setReportDates() {
+  const now = new Date();
+  const period = document.getElementById('reportPeriod').value;
+
+  let start = new Date(now.getFullYear(),now.getMonth(),now.getDate());
+  let end = new Date(start);
+
+  if(period === 'weekly') {
+    const day = (start.getDay()+6)%7;
+    start.setDate(start.getDate()-day);
+    end = new Date(start);
+    end.setDate(end.getDate()+6);
+  }
+
+  if(period === 'monthly') {
+    start = new Date(now.getFullYear(),now.getMonth(),1);
+    end = new Date(now.getFullYear(),now.getMonth()+1,0);
+  }
+
+  if(period !== 'custom') {
+    document.getElementById('reportStart').value = reportDate(start);
+    document.getElementById('reportEnd').value = reportDate(end);
+  }
+}
+
+async function generateOrdersReport() {
+  const startValue = document.getElementById('reportStart').value;
+  const endValue = document.getElementById('reportEnd').value;
+
+  if(!startValue || !endValue || startValue > endValue) {
+    document.getElementById('reportMessage').textContent =
+      'Please select valid dates.';
+    return;
+  }
+
+  const start = new Date(startValue+'T00:00:00');
+  const end = new Date(endValue+'T00:00:00');
+  end.setDate(end.getDate()+1);
+
+  const btn = document.getElementById('generateReport');
+  btn.disabled = true;
+
+  try {
+    const {data,error} = await sb
+      .from('deliveries')
+      .select('id,customer_name,customer_phone,delivery_address,status,created_at,driver_id,drivers(profiles(full_name))')
+      .gte('created_at',start.toISOString())
+      .lt('created_at',end.toISOString())
+      .order('created_at',{ascending:false});
+
+    if(error) throw error;
+
+    lastReportRows = data || [];
+
+    const delivered = lastReportRows.filter(x=>x.status==='delivered').length;
+    const cancelled = lastReportRows.filter(x=>x.status==='cancelled').length;
+    const pending = lastReportRows.length-delivered-cancelled;
+
+    document.getElementById('reportTotal').textContent=lastReportRows.length;
+    document.getElementById('reportDelivered').textContent=delivered;
+    document.getElementById('reportPending').textContent=pending;
+    document.getElementById('reportCancelled').textContent=cancelled;
+
+    document.getElementById('reportRange').textContent =
+      `Report: ${startValue} to ${endValue}`;
+
+    const drivers = {};
+
+    lastReportRows.forEach(order=>{
+      const name = order.drivers?.profiles?.full_name || 'Unassigned';
+
+      if(!drivers[name]) {
+        drivers[name]={total:0,delivered:0,pending:0,cancelled:0};
+      }
+
+      drivers[name].total++;
+
+      if(order.status==='delivered') drivers[name].delivered++;
+      else if(order.status==='cancelled') drivers[name].cancelled++;
+      else drivers[name].pending++;
+    });
+
+    const safe = value => String(value ?? '').replace(/[&<>"']/g,c=>({
+      '&':'&amp;','<':'&lt;','>':'&gt;',
+      '"':'&quot;',"'":'&#39;'
+    }[c]));
+
+    document.getElementById('driverReport').innerHTML =
+      `<table><tr><th>Driver</th><th>Total</th><th>Delivered</th><th>Pending</th><th>Cancelled</th></tr>`+
+      Object.entries(drivers).map(([name,v])=>
+        `<tr><td>${safe(name)}</td><td>${v.total}</td><td>${v.delivered}</td><td>${v.pending}</td><td>${v.cancelled}</td></tr>`
+      ).join('')+'</table>';
+
+    document.getElementById('orderReport').innerHTML =
+      `<table><tr><th>Date</th><th>Customer</th><th>Driver</th><th>Status</th></tr>`+
+      lastReportRows.map(o=>
+        `<tr><td>${safe(new Date(o.created_at).toLocaleString())}</td><td>${safe(o.customer_name)}</td><td>${safe(o.drivers?.profiles?.full_name || 'Unassigned')}</td><td>${safe(o.status)}</td></tr>`
+      ).join('')+'</table>';
+
+    document.getElementById('reportMessage').textContent =
+      'Report generated successfully.';
+
+    document.getElementById('exportReport').disabled =
+      lastReportRows.length===0;
+
+  } catch(error) {
+    document.getElementById('reportMessage').textContent =
+      'Report Error: '+error.message;
+  } finally {
+    btn.disabled=false;
+  }
+}
+
+function exportOrdersReport() {
+  if(!lastReportRows.length) return;
+
+  const rows = [
+    ['Date','Customer','Phone','Address','Driver','Status'],
+    ...lastReportRows.map(o=>[
+      o.created_at,
+      o.customer_name,
+      o.customer_phone || '',
+      o.delivery_address,
+      o.drivers?.profiles?.full_name || 'Unassigned',
+      o.status
+    ])
+  ];
+
+  const csv = rows.map(row=>row.map(value=>
+    '"'+String(value??'').replace(/"/g,'""')+'"'
+  ).join(',')).join('\r\n');
+
+  const blob = new Blob(['\uFEFF'+csv],{type:'text/csv;charset=utf-8'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+
+  a.href=url;
+  a.download='KG_BURGERS_Orders_Report.csv';
+  a.click();
+
+  URL.revokeObjectURL(url);
+}
+
+document.getElementById('reportPeriod')
+  .addEventListener('change',setReportDates);
+
+document.getElementById('generateReport')
+  .addEventListener('click',generateOrdersReport);
+
+document.getElementById('exportReport')
+  .addEventListener('click',exportOrdersReport);
+
+setReportDates();
+
+
+// =====================================
+// KG BURGERS - RIDER MANAGEMENT
+// =====================================
+
+const riderMessage = document.getElementById('riderMessage');
+
+function riderText(value) {
+  return String(value ?? '').replace(/[&<>"']/g, c => ({
+    '&':'&amp;',
+    '<':'&lt;',
+    '>':'&gt;',
+    '"':'&quot;',
+    "'":'&#39;'
+  }[c]));
+}
+
+// Load vehicles into the Add Rider form
+async function loadRiderVehicles() {
+  const select = document.getElementById('riderVehicle');
+
+  const { data, error } = await sb
+    .from('vehicles')
+    .select('id,label,registration_no')
+    .eq('is_active', true)
+    .order('label');
+
+  if (error) {
+    riderMessage.textContent = 'Vehicle loading error: ' + error.message;
+    return;
+  }
+
+  select.innerHTML = '<option value="">No Vehicle Assigned</option>';
+
+  (data || []).forEach(vehicle => {
+    const option = document.createElement('option');
+    option.value = vehicle.id;
+    option.textContent =
+      `${vehicle.label} - ${vehicle.registration_no}`;
+    select.appendChild(option);
+  });
+}
+
+// Load active riders
+async function loadRiders() {
+  const list = document.getElementById('riderList');
+  list.textContent = 'Loading riders...';
+
+  const { data, error } = await sb
+    .from('drivers')
+    .select(`
+      id,
+      profile_id,
+      profiles(full_name,phone),
+      vehicles(label,registration_no)
+    `)
+    .eq('is_active', true)
+    .order('created_at', { ascending: false });
+
+  if (error) {
+    list.textContent = 'Rider loading error: ' + error.message;
+    return;
+  }
+
+  if (!data || data.length === 0) {
+    list.textContent = 'No active riders found.';
+    return;
+  }
+
+  list.innerHTML = `
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Phone</th>
+          <th>Vehicle</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${data.map(rider => `
+          <tr>
+            <td>${riderText(rider.profiles?.full_name)}</td>
+            <td>${riderText(rider.profiles?.phone || '-')}</td>
+            <td>${riderText(
+              rider.vehicles
+                ? rider.vehicles.label + ' - ' +
+                  rider.vehicles.registration_no
+                : 'Not assigned'
+            )}</td>
+            <td>
+              <button
+                type="button"
+                class="deactivateRiderBtn"
+                data-id="${riderText(rider.id)}">
+                Deactivate
+              </button>
+            </td>
+          </tr>
+        `).join('')}
+      </tbody>
+    </table>
+  `;
+}
+
+// Add Rider using the deployed Edge Function
+async function addRider() {
+  const name = document.getElementById('riderName').value.trim();
+  const phone = document.getElementById('riderPhone').value.trim();
+  const email = document.getElementById('riderEmail').value.trim();
+  const password = document.getElementById('riderPassword').value;
+  const vehicleId = document.getElementById('riderVehicle').value || null;
+  const language = document.getElementById('riderLanguage').value;
+
+  if (!name || !email || !password) {
+    riderMessage.textContent =
+      'Please enter rider name, email and password.';
+    return;
+  }
+
+  if (password.length < 8) {
+    riderMessage.textContent =
+      'Password must have at least 8 characters.';
+    return;
+  }
+
+  const button = document.getElementById('addRiderBtn');
+  button.disabled = true;
+  riderMessage.textContent = 'Creating rider account...';
+
+  try {
+    const { data, error } = await sb.functions.invoke(
+      'create-driver',
+      {
+        body: {
+          full_name: name,
+          phone: phone,
+          email: email,
+          password: password,
+          vehicle_id: vehicleId,
+          preferred_language: language
+        }
+      }
+    );
+
+    if (error) throw error;
+
+    if (data?.error) {
+      throw new Error(data.error);
+    }
+
+    riderMessage.textContent = 'Rider added successfully!';
+
+    document.getElementById('riderName').value = '';
+    document.getElementById('riderPhone').value = '';
+    document.getElementById('riderEmail').value = '';
+    document.getElementById('riderPassword').value = '';
+    document.getElementById('riderVehicle').value = '';
+
+    await loadRiders();
+
+  } catch (error) {
+    riderMessage.textContent =
+      'Add Rider Error: ' + error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+// Deactivate Rider
+async function deactivateRider(driverId) {
+  const confirmed = confirm(
+    'Are you sure you want to deactivate this rider?'
+  );
+
+  if (!confirmed) return;
+
+  riderMessage.textContent = 'Deactivating rider...';
+
+  const { error } = await sb.rpc(
+    'admin_deactivate_driver',
+    { p_driver_id: driverId }
+  );
+
+  if (error) {
+    riderMessage.textContent =
+      'Deactivate Error: ' + error.message;
+    return;
+  }
+
+  riderMessage.textContent =
+    'Rider deactivated successfully.';
+
+  await loadRiders();
+}
+
+// Button events
+document.getElementById('addRiderBtn')
+  .addEventListener('click', addRider);
+
+document.getElementById('riderList')
+  .addEventListener('click', event => {
+    const button = event.target.closest('.deactivateRiderBtn');
+
+    if (button) {
+      deactivateRider(button.dataset.id);
+    }
+  });
+
+// Initial loading
+loadRiderVehicles();
+loadRiders();
