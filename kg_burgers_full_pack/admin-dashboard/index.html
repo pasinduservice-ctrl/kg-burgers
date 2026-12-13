@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>KG BURGERS Admin</title><link rel="stylesheet" href="style.css"></head>
+<body><header><img id="brandLogo" src="../assets/kg-burgers-logo.png" alt="KG BURGERS logo"><div><h1>KG BURGERS</h1><p>Fleet & Delivery Admin</p></div></header>
+<main><section id="loginCard" class="panel"><h2>Admin Login</h2><input id="email" type="email" placeholder="Admin email"><input id="password" type="password" placeholder="Password"><button id="loginBtn">Sign in</button><p id="message"></p></section>
+<section id="dashboard" class="hidden"><div class="toolbar"><h2>Dashboard</h2><button id="logoutBtn">Sign out</button></div><div class="stats"><article><b id="driverCount">—</b><span>Drivers</span></article><article><b id="activeCount">—</b><span>Active duties</span></article><article><b id="deliveryCount">—</b><span>Open deliveries</span></article></div>
+<section class="panel"><h3>Create Delivery</h3><div class="formgrid"><input id="customerName" placeholder="Customer name"><input id="customerPhone" placeholder="Phone"><input id="deliveryAddress" placeholder="Delivery address"><select id="driverSelect"><option value="">Choose driver</option></select></div><button id="createDelivery">Create delivery</button></section>
+<section class="panel"><h3>Drivers / latest GPS</h3><div id="driversList">Loading…</div></section><section class="panel"><h3>Deliveries</h3><div id="deliveriesList">Loading…</div></section></section></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script><script src="config.js"></script><script src="app.js"></script></body></html>
